@@ -1,0 +1,54 @@
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['24.0.0', '26.14.0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select source checks
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          source=true
+          if [ "$EVENT" = pull_request ]; then
+            source=false
+            git diff --check "$BASE...$HEAD"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                *.md|LICENSE) ;;
+                *) source=true ;;
+              esac
+            done < <(git diff --name-only --no-renames -z "$BASE...$HEAD")
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        if: steps.changes.outputs.source == 'true'
+        with:
+          version: '2026.12.0'
+          install: false
+      - name: Check source on supported Node
+        if: steps.changes.outputs.source == 'true'
+        env:
+          NODE_VERSION: ${{ matrix.node }}
+        run: |
+          mise trust mise.toml
+          mise install "node@$NODE_VERSION"
+          mise exec "node@$NODE_VERSION" -- npm ci --ignore-scripts
+          mise exec "node@$NODE_VERSION" -- npm run check
